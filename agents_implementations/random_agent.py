@@ -9,4 +9,4 @@ class RandomAgent(PlayerAgent):
     """Chooses uniformly from the legal actions."""
 
     def choose_action(self, opponent: FieldSide) -> TrainerAction:
-        return random.choice(self.available_actions())
+        return random.choice(self.available_actions(opponent))

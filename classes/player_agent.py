@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Optional
 
 from classes.field_side import FieldSide           # previous step
 from classes.trainer_action import TrainerAction   # previous step
@@ -61,14 +62,17 @@ class PlayerAgent(ABC):
 
     # ---- convenience -----------------------------------------------------
 
-    def available_actions(self) -> list[TrainerAction]:
-        """Legal actions for this agent's active Pokémon this turn.
+    def available_actions(
+        self, opponent: Optional[FieldSide] = None,
+    ) -> list[TrainerAction]:
+        """Legal actions for this agent this turn.
 
-        Thin forwarder to ``self.field_side.available_actions()``; exists
-        so subclasses don't need to import ``FieldSide`` (or know where
-        that method lives) just to enumerate options.
+        Thin forwarder to ``self.field_side.available_actions(opponent)``.
+        Pass the opponent's side so replacement turns are handled: a switch
+        list when this agent must replace a fainted Pokémon, ``[WAIT]``
+        when the opponent must.
         """
-        return self._field_side.available_actions()
+        return self._field_side.available_actions(opponent)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(field_side={self._field_side!r})"

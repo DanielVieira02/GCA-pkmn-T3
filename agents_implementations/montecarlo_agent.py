@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import random
 from typing import Optional
 
@@ -8,16 +7,20 @@ from classes.field_side import FieldSide
 from classes.player_agent import PlayerAgent
 from classes.trainer_action import TrainerAction
 
-from battle_system.turn_resolver import resolve_turn
+from battle_system.turn_resolver import resolve_turn_sampled
 
 
 class MonteCarloAgent(PlayerAgent):
     """Monte Carlo base agent.
 
-    Uses ``resolve_turn`` to enumerate the outcome distribution and samples
-    from it *weighted by probability*, so the simulation is statistically
-    faithful to the resolver's model. The extension points remain
-    ``evaluate`` and ``_random_action``.
+    Each rollout plays the turns out with ``resolve_turn_sampled``, which
+    rolls accuracy, stat-change chances and speed ties as they happen instead
+    of enumerating every outcome. Outcomes come out with the same
+    probabilities as ``resolve_turn`` gives them, so the simulation is
+    statistically faithful to the resolver's model, at a fraction of the
+    cost. The agent's ``rng`` drives those rolls too, so a seeded agent is
+    reproducible. The extension points remain ``evaluate`` and
+    ``_random_action``.
     """
 
     def __init__(
@@ -39,9 +42,12 @@ class MonteCarloAgent(PlayerAgent):
     # ---- main entry ------------------------------------------------------
 
     def choose_action(self, opponent: FieldSide) -> TrainerAction:
-        actions = self.available_actions()
+        actions = self.available_actions(opponent)
         if not actions:
             raise RuntimeError(f"{type(self).__name__}: no legal actions")
+        if len(actions) == 1:
+            # e.g. WAIT while the opponent replaces: nothing to evaluate.
+            return actions[0]
 
         best_action = actions[0]
         best_reward = float("-inf")
@@ -64,50 +70,34 @@ class MonteCarloAgent(PlayerAgent):
         first_action: TrainerAction,
         opponent: FieldSide,
     ) -> float:
-        my_side = copy.deepcopy(self.field_side)
-        opp_side = copy.deepcopy(opponent)
+        # No copies needed: resolve_turn_sampled never mutates its inputs and
+        # returns fresh sides, so the real battle state is never touched.
+        my_side = self.field_side
+        opp_side = opponent
 
         my_action: TrainerAction = first_action
         for _ in range(self.max_turns):
-            opp_action = self._random_action(opp_side)
-            outcomes = resolve_turn(my_side, opp_side, my_action, opp_action)
-            if not outcomes:
-                break
+            opp_action = self._random_action(opp_side, my_side)
+            # One random outcome, rolled event by event.
+            my_side, opp_side, _, _ = resolve_turn_sampled(
+                my_side, opp_side, my_action, opp_action, rng=self._rng,
+            )
 
-            # Weighted sample — distributions from resolve_turn sum to 1.
-            my_side, opp_side, _ = self._rng.choices(
-                outcomes,
-                weights=[p for _, _, p in outcomes],
-                k=1,
-            )[0]
-
-            my_side = self._auto_replace(my_side)
-            opp_side = self._auto_replace(opp_side)
-
+            # Faints are handled like in a real battle: the next simulated
+            # turn is a replacement turn (random switch vs. WAIT).
             if self._is_terminal(my_side, opp_side):
                 break
-            my_action = self._random_action(my_side)
+            my_action = self._random_action(my_side, opp_side)
 
         return self.evaluate(my_side, opp_side)
 
     # ---- helpers ---------------------------------------------------------
 
-    def _random_action(self, side: FieldSide) -> TrainerAction:
-        actions = side.available_actions()
+    def _random_action(self, side: FieldSide, opponent: FieldSide) -> TrainerAction:
+        actions = side.available_actions(opponent)
         if not actions:
             return TrainerAction.struggle()
         return self._rng.choice(actions)
-
-    @staticmethod
-    def _auto_replace(side: FieldSide) -> FieldSide:
-        if side.active_index >= 0 and not side.active.is_fainted:
-            return side
-        for i, p in enumerate(side.pokemon):
-            if not p.is_fainted:
-                side.active_index = i
-                side.stat_stages.reset()
-                return side
-        return side
 
     @staticmethod
     def _is_terminal(my_side: FieldSide, opp_side: FieldSide) -> bool:
@@ -125,7 +115,17 @@ class MonteCarloAgent(PlayerAgent):
         def alive(side: FieldSide) -> int:
             return sum(1 for p in side.pokemon if not p.is_fainted)
 
+        def screens_up(side: FieldSide) -> int:
+            return min(side.light_screen, 1) + min(side.reflect, 1)
+
+        def stats_change(side: FieldSide) -> float:
+            result = 0.0
+            for stat in side.stat_stages.as_dict().values():
+                result += ((6 + stat) / 6) - 1
+            return result
+        
         return (
             hp_frac(my_side) - hp_frac(opp_side)
             + 0.5 * (alive(my_side) - alive(opp_side))
+            + 0.2 * (stats_change(my_side)) - 0.1 * (stats_change(opp_side))
         )

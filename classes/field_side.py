@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fractions import Fraction
+from typing import Optional
 
 from classes.trainer_action import TrainerAction
 from classes.pokemon import Pokemon          # from the previous step
@@ -128,6 +129,12 @@ class FieldSide:
     def has_any_conscious(self) -> bool:
         return any(not p.is_fainted for p in self.pokemon)
 
+    @property
+    def needs_replacement(self) -> bool:
+        """True after the active Pokémon fainted (``active_index == -1``)
+        while a healthy one is still left to send in."""
+        return self.active_index < 0 and self.has_any_conscious
+
     def switch_in(self, index: int) -> Pokemon:
         """Switch to team member at `index`; resets the incoming
         Pokémon's stat stages (as in-game). Screens persist."""
@@ -154,30 +161,44 @@ class FieldSide:
             return Fraction(1, 1)
         return Fraction(2, 3) if is_doubles else Fraction(1, 2)
 
-    def available_actions(self) -> list[TrainerAction]:
-        """Enumerate every TrainerAction the active Pokémon can take this turn.
+    def available_actions(
+        self, opponent: Optional[FieldSide] = None,
+    ) -> list[TrainerAction]:
+        """Enumerate every TrainerAction this side can take this turn.
 
-        Rules
-        -----
-        Attack
-            One action per move slot whose PP is still above 0. If every move
-            is out of PP (or the Pokémon has no moves at all), a single
-            Struggle action (``TrainerAction.struggle()``) is returned instead.
-        Switch
-            One action per team member that is neither the active Pokémon nor
-            fainted. A trainer cannot switch to the Pokémon already in play.
-        Wait
-            Never returned. ``Wait`` is only meaningful after a faint, while
-            the opponent is picking a replacement — not during turn selection.
+        Replacement turn (after a faint)
+            If this side's active Pokémon fainted (``active_index == -1``),
+            the only choices are switches to its healthy Pokémon. If instead
+            the *opponent* must replace (pass ``opponent`` to detect it),
+            the only choice is ``[TrainerAction.wait()]``. When both fainted,
+            both sides choose a switch.
+
+        Normal turn
+            Attack: one action per move slot whose PP is still above 0. If
+            every move is out of PP (or the Pokémon has no moves), a single
+            Struggle action (``TrainerAction.struggle()``) instead.
+            Switch: one action per team member that is neither the active
+            Pokémon nor fainted.
+
+        Returns an empty list when this side has nobody left to send in.
         """
+        if self.active_index < 0:
+            return [
+                TrainerAction.switch(i)
+                for i, p in enumerate(self.pokemon) if not p.is_fainted
+            ]
+        if opponent is not None and opponent.active_index < 0:
+            return [TrainerAction.wait()]
+
         actions: list[TrainerAction] = []
         active = self.active
 
-        usable_moves = [i for i, mv in enumerate(active.moves) if mv.pp > 0]
-        if usable_moves:
-            actions.extend(TrainerAction.attack(i) for i in usable_moves)
-        else:
-            actions.append(TrainerAction.struggle())
+        if not active.is_fainted:
+            usable_moves = [i for i, mv in enumerate(active.moves) if mv.pp > 0]
+            if usable_moves:
+                actions.extend(TrainerAction.attack(i) for i in usable_moves)
+            else:
+                actions.append(TrainerAction.struggle())
 
         for i, p in enumerate(self.pokemon):
             if i != self.active_index and not p.is_fainted:

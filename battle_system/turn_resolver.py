@@ -6,7 +6,7 @@ from fractions import Fraction
 from typing import Optional
 
 from battle_system.damage_calc import (
-    _type_effectiveness, calculate_damage, hit_chance,
+    _type_effectiveness, calculate_damage, hit_chance, hit_chance_float,
 )
 from classes.field_side import FieldSide
 from classes.move import Move, MoveCategory, StatChange
@@ -59,9 +59,12 @@ def _move_priority(side: FieldSide, move_index: Optional[int]) -> int:
 
 
 def _active_speed(side: FieldSide) -> int:
+    """The active Pokémon's Speed with its stat stage applied (e.g. x2 at
+    +2 after Agility, x2/3 at -1 after Scary Face), rounded down."""
     if side.active_index < 0:
         return 0
-    return side.active.stats.speed
+    multiplier = side.stat_stages.multiplier("speed")
+    return side.active.stats.speed * multiplier.numerator // multiplier.denominator
 
 
 def _move_event(
@@ -168,13 +171,35 @@ def _roll_move(
     defender_side: FieldSide,
     move_index: int,
     rng,
+    exact: bool = True,
 ) -> MoveDecision:
     """Roll a move's random events one by one (accuracy, then each stat
     change's chance) and return the single decision that came out, with
-    its probability. Same distribution as :func:`_move_decisions`."""
+    its probability. Same distribution as :func:`_move_decisions`.
+
+    ``exact=False`` rolls against float probabilities and returns ``None``
+    as the probability: the same rolls (one ``rng.random()`` per event),
+    without the cost of ``Fraction`` arithmetic.
+    """
     move = _usable_move(attacker_side, move_index)
     if move is None:
         return _CERTAIN
+
+    if not exact:
+        hit_prob = hit_chance_float(
+            move,
+            attacker_side.stat_stages.accuracy,
+            defender_side.stat_stages.evasion,
+        )
+        if not rng.random() < hit_prob:
+            return (False, (), None)
+        fired_fast: list[StatChange] = []
+        for change in move.stat_changes:
+            if change.chance >= 100 or (
+                change.chance > 0 and rng.random() < change.chance / 100
+            ):
+                fired_fast.append(change)
+        return (True, tuple(fired_fast), None)
 
     hit_prob = _move_hit_chance(attacker_side, defender_side, move)
     if not rng.random() < hit_prob:
@@ -387,7 +412,9 @@ def resolve_turn_sampled(
     opp_action: TrainerAction,
     rng=None,
     turn: Optional[int] = None,
-) -> tuple[FieldSide, FieldSide, Fraction, Optional[TurnLog]]:
+    in_place: bool = False,
+    exact: bool = True,
+) -> tuple[FieldSide, FieldSide, Optional[Fraction], Optional[TurnLog]]:
     """Resolve the turn **without branching**: roll every random event as it
     happens and return the one outcome that came out.
 
@@ -400,18 +427,32 @@ def resolve_turn_sampled(
     Returns ``(my_side, opp_side, probability, turn_log)``: the same shape as
     one entry of :func:`resolve_turn_with_log`. ``probability`` is that of
     the path that was rolled. ``turn_log`` is built only when ``turn`` is
-    given, otherwise it is None. The inputs are never mutated; the same
-    replacement-turn rules (and the ``ValueError`` checks) apply as in ``resolve_turn``.
+    given, otherwise it is None. The same replacement-turn rules (and the
+    ``ValueError`` checks) apply as in ``resolve_turn``.
+
+    Speed options for simulations (e.g. Monte Carlo rollouts):
+
+    * ``in_place=True`` plays the turn directly on ``my_side`` / ``opp_side``
+      (and returns them) instead of on copies. Copy once, then play many
+      turns in place.
+    * ``exact=False`` rolls against float probabilities and returns ``None``
+      as the probability. The rolls are the same, so outcomes are
+      distributed the same, but exact ``Fraction`` bookkeeping is skipped.
+      It can't be combined with a ``turn`` log, whose probability is exact.
+
+    By default the inputs are never mutated.
     """
+    if turn is not None and not exact:
+        raise ValueError("a turn log needs exact=True (it records the probability)")
     rng = rng if rng is not None else random
     replacement_turn = _is_replacement_turn(my_side, opp_side)
     my, opp, log, orderings = _start_turn(
-        my_side, opp_side, my_action, opp_action, turn,
+        my_side, opp_side, my_action, opp_action, turn, copy_sides=not in_place,
     )
 
     # Speed tie: pick one ordering, each with equal probability.
     ordering = orderings[rng.randrange(len(orderings))] if len(orderings) > 1 else orderings[0]
-    prob = Fraction(1, len(orderings))
+    prob = Fraction(1, len(orderings)) if exact else None
 
     for who, idx in ordering:
         player: Player = "p1" if who == "my" else "p2"
@@ -424,8 +465,9 @@ def resolve_turn_sampled(
             continue
 
         defender_was_fainted = defender.active.is_fainted
-        hit, fired, decision_prob = _roll_move(attacker, defender, idx, rng)
-        prob *= decision_prob
+        hit, fired, decision_prob = _roll_move(attacker, defender, idx, rng, exact)
+        if exact:
+            prob *= decision_prob
         event = _execute_move(
             attacker, defender, idx, hit, fired,
             player if log is not None else None,
@@ -502,17 +544,22 @@ def _start_turn(
     my_action: TrainerAction,
     opp_action: TrainerAction,
     turn: Optional[int],
+    copy_sides: bool = True,
 ) -> tuple[FieldSide, FieldSide, Optional[TurnLog], list[tuple[tuple[str, int], ...]]]:
     """Everything before the move phase, shared by both resolvers.
 
-    Validates the actions, copies the sides, applies switches (logged when
-    ``turn`` is given) and returns the possible move orderings: one, or two
-    on a speed tie. In a replacement turn there are no attacks, so the
+    Validates the actions, copies the sides (unless ``copy_sides`` is False:
+    then the turn is played on the given objects), applies switches (logged
+    when ``turn`` is given) and returns the possible move orderings: one, or
+    two on a speed tie. In a replacement turn there are no attacks, so the
     single ordering is empty.
     """
     _validate_actions(my_side, opp_side, my_action, opp_action)
-    my  = copy.deepcopy(my_side)
-    opp = copy.deepcopy(opp_side)
+    if copy_sides:
+        my  = copy.deepcopy(my_side)
+        opp = copy.deepcopy(opp_side)
+    else:
+        my, opp = my_side, opp_side
     log = TurnLog(turn, my_action, opp_action) if turn is not None else None
 
     # --- switches resolve first (deterministic) ---------------------------

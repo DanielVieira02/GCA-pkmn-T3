@@ -37,6 +37,13 @@ class StatBlock:
     def as_dict(self) -> dict[str, int]:
         return {s: getattr(self, s) for s in STAT_NAMES}
 
+    # Immutable: copies can share the same object.
+    def __copy__(self) -> StatBlock:
+        return self
+
+    def __deepcopy__(self, memo: dict) -> StatBlock:
+        return self
+
 
 @dataclass(slots=True)
 class Pokemon:
@@ -61,6 +68,8 @@ class Pokemon:
     moves: list[Move] = field(default_factory=list)
     current_hp: Optional[int] = None
     status: Optional[str] = None
+    # Level-50 stats, derived from base_stats once (see ``stats``).
+    _stats: StatBlock = field(init=False, repr=False, compare=False)
 
     # ---- validation ------------------------------------------------------
 
@@ -86,6 +95,8 @@ class Pokemon:
         if len(self.moves) > 4:
             raise ValueError(f"{self.name}: a Pokémon knows at most 4 moves")
 
+        self._stats = self._compute_stats()
+
         if self.current_hp is None:
             self.current_hp = self.max_hp
         if not 0 <= self.current_hp <= self.max_hp:
@@ -99,7 +110,18 @@ class Pokemon:
 
     @property
     def stats(self) -> StatBlock:
-        """Level-50 stats with 31 IVs, 0 EVs, and a neutral nature."""
+        """Level-50 stats with 31 IVs, 0 EVs, and a neutral nature.
+
+        Computed once when the Pokémon is created (base stats don't change
+        in battle). Call ``refresh_stats()`` after replacing ``base_stats``.
+        """
+        return self._stats
+
+    def refresh_stats(self) -> None:
+        """Recompute ``stats`` after ``base_stats`` was replaced."""
+        self._stats = self._compute_stats()
+
+    def _compute_stats(self) -> StatBlock:
         b = self.base_stats
         return StatBlock(
             hp=b.hp + 75,
@@ -125,6 +147,33 @@ class Pokemon:
         healed = min(max(amount, 0), self.max_hp - self.current_hp)
         self.current_hp += healed
         return healed
+
+    def __deepcopy__(self, memo: dict) -> Pokemon:
+        """Copy only what changes in battle (HP, status, moves' PP).
+
+        Name, types, base stats and computed stats are immutable and shared.
+        Much cheaper than the generic deepcopy, which the battle engine and
+        the agents' simulations call constantly.
+        """
+        new = object.__new__(Pokemon)
+        memo[id(self)] = new
+        new.name = self.name
+        new.pokedex_number = self.pokedex_number
+        new.types = self.types
+        new.base_stats = self.base_stats
+        new._stats = self._stats
+        new.current_hp = self.current_hp
+        new.status = self.status
+        new.moves = [move.__copy__() for move in self.moves]
+        return new
+
+    def restore(self) -> None:
+        """Fully heal: max HP, no status condition, every move's PP back to
+        its maximum. Move objects are replaced, never changed in place, so
+        moves shared with other Pokémon are not affected."""
+        self.current_hp = self.max_hp
+        self.status = None
+        self.moves = [move.restored() for move in self.moves]
 
     def take_damage(self, amount: int) -> int:
         """Reduce HP, clamped at 0. Returns the damage actually taken."""

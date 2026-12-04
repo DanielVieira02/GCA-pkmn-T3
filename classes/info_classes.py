@@ -1,7 +1,7 @@
 """Per-battle statistics, accumulated from turn events.
 
     stats = BattleStatistics(alice_side, bob_side)
-    for turn_log in history:            # from run_battle(..., history=history)
+    for turn_log in history:            # one TurnLog per resolved turn
         stats = stats.apply_turn(turn_log)
     stats.finish(winner)
 
@@ -16,7 +16,7 @@ the tracking begins.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable, Optional
+from typing import Iterable, Optional, TextIO
 
 from classes.field_side import FieldSide
 from classes.move import Move
@@ -83,13 +83,14 @@ class MoveBattleStatus:
             "avg_damage_per_hit": self.avg_damage_per_hit,
         }
 
-    def log(self) -> None:
+    def log(self, file: Optional[TextIO] = None) -> None:
+        """Print the statistics to ``file`` (default: the console)."""
         message_log=f'''\t\t- {self.name}
 \t\t\t Times used: {self.times_used}\tTimes hit:{self.times_hit}
 \t\t\t Average damage per use: {self.avg_damage_per_use}
 \t\t\t Average damage per hit: {self.avg_damage_per_hit}
 \t\t\t Total percentage damage contribution: {self.total_percentage_damage_contribution}'''
-        print(message_log)
+        print(message_log, file=file)
 
 
 @dataclass(slots=True)
@@ -160,11 +161,14 @@ class BattleStatistics:
         player_a_name: str = "p1",
         player_b_name: str = "p2",
     ) -> None:
-        # Names as passed to run_battle, so ``winner`` can be mapped to a team.
+        # The names ``finish(winner)`` is called with, to map it to a team.
         self.player_a_name = player_a_name
         self.player_b_name = player_b_name
         self.turns: int = 0
         self.winner: Optional[str] = None
+        # Id of the saved battle log, when the battle was saved (see
+        # ``battle_record.py``).
+        self.battle_id: Optional[str] = None
         self.player_a_team: list[PokemonBattleStatus] = [
             PokemonBattleStatus.from_pokemon(p) for p in player_a.pokemon
         ]
@@ -279,6 +283,7 @@ class BattleStatistics:
 
     def to_dict(self) -> dict:
         return {
+            "battle_id": self.battle_id,
             "turns": self.turns,
             "winner": self.winner,
             "player_a_name": self.player_a_name,
@@ -417,7 +422,8 @@ class PokemonAverages:
             "moves": [m.to_dict() for m in self.moves.values()],
         }
 
-    def log(self) -> None:
+    def log(self, file: Optional[TextIO] = None) -> None:
+        """Print the statistics to ``file`` (default: the console)."""
         message_log = f'''|{'-' * 140}|
 \tPokémon: {self.name}
 \tAppearances: {self.appearances}
@@ -428,9 +434,9 @@ class PokemonAverages:
 \t\tdamage dealt: {self.avg_damage_dealt}\tdamage taken: {self.avg_damage_taken}
 \t\ttimes swapped out: {self.avg_times_swapped_out}
 \tMoves:'''
-        print(message_log)
+        print(message_log, file=file)
         for m in self.moves.values():
-            m.log()
+            m.log(file)
 
 class PokemonAvgStatistics:
     """Per-species averages over a list of battles.
@@ -461,6 +467,7 @@ class PokemonAvgStatistics:
         self.battles: int = 0
         self.total_turns: int = 0
         self.pokemon: dict[str, PokemonAverages] = {}
+        self.wins: int = 0
         for battle in battles:
             self.add_battle(battle)
 
@@ -487,6 +494,8 @@ class PokemonAvgStatistics:
         for player in sides:
             team = battle.team(player)
             result = battle.result_for(player)
+            if result == "win":
+                self.wins += 1
             for status in team:
                 averages = self.pokemon.get(status.name)
                 if averages is None:
@@ -500,6 +509,26 @@ class PokemonAvgStatistics:
     @property
     def avg_battle_length(self) -> float:
         return self.total_turns / self.battles if self.battles else 0.0
+
+    @property
+    def win_rate(self) -> float:
+        """Wins per battle (ties count as not won)."""
+        return self.wins / self.battles if self.battles else 0.0
+
+    # ---- ordering: by wins -----------------------------------------------
+    # ``sorted(stats)`` goes from fewest to most wins; pass ``reverse=True``
+    # for the best first. Only ``<`` and ``>`` are defined, so ``==`` still
+    # means "same object" and instances stay hashable.
+
+    def __lt__(self, other: PokemonAvgStatistics) -> bool:
+        if not isinstance(other, PokemonAvgStatistics):
+            return NotImplemented
+        return self.wins < other.wins
+
+    def __gt__(self, other: PokemonAvgStatistics) -> bool:
+        if not isinstance(other, PokemonAvgStatistics):
+            return NotImplemented
+        return self.wins > other.wins
 
     def __getitem__(self, name: str) -> PokemonAverages:
         return self.pokemon[name]
@@ -529,15 +558,18 @@ class PokemonAvgStatistics:
         return {
             "player": self.player,
             "battles": self.battles,
+            "wins": self.wins,
+            "win_rate": self.win_rate,
             "avg_battle_length": self.avg_battle_length,
             "pokemon": {name: p.to_dict() for name, p in self.pokemon.items()},
         }
 
-    def log(self) -> None:
+    def log(self, file: Optional[TextIO] = None) -> None:
+        """Print the statistics to ``file`` (default: the console)."""
         message_log = f'''
 Player: {self.player}
-Battles: {self.battles}
+Battles: {self.battles}\tWins:{self.wins}
 Avg Batle Length: {self.avg_battle_length}'''
-        print(message_log)
+        print(message_log, file=file)
         for p in self.pokemon.values():
-            p.log()
+            p.log(file)

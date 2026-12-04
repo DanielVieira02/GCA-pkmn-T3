@@ -217,6 +217,34 @@ def hit_chance(
     )
     return max(Fraction(0), min(Fraction(1), chance))
 
+# Accuracy / evasion stage multipliers as floats: (3+N)/3 for N >= 0,
+# 3/(3-N) for N < 0. Index with ``stage + 6``.
+_ACC_STAGE_FLOAT = tuple(
+    (3 + s) / 3 if s >= 0 else 3 / (3 - s) for s in range(-6, 7)
+)
+
+
+def hit_chance_float(
+    move: Move,
+    attacker_accuracy_stage: int = 0,
+    defender_evasion_stage: int = 0,
+) -> float:
+    """Same as :func:`hit_chance`, as a float, for rolling dice fast.
+
+    Skips the exact ``Fraction`` arithmetic (and the stage range checks),
+    which costs far more than the roll itself. Use it when only the roll
+    matters, not an exact probability.
+    """
+    if move.accuracy is None:
+        return 1.0
+    chance = (
+        move.accuracy / 100
+        * _ACC_STAGE_FLOAT[attacker_accuracy_stage + 6]
+        / _ACC_STAGE_FLOAT[defender_evasion_stage + 6]
+    )
+    return 1.0 if chance > 1.0 else chance
+
+
 def _type_effectiveness(
     move_type: PokemonType,
     defender_types: tuple[PokemonType, ...],

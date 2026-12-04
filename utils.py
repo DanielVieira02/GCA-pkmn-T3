@@ -83,20 +83,6 @@ def _normalize_move_name(name: str) -> str:
 _DATA_DIR = Path(__file__).resolve().parent
 
 
-_MOVE_FIELDS = Move.__slots__
-
-
-def _copy_move(move: Move) -> Move:
-    """Shallow copy of a (frozen, slotted) Move, ~10x faster than copy.copy.
-
-    Skips __post_init__: the source move was already validated.
-    """
-    new = object.__new__(Move)
-    for name in _MOVE_FIELDS:
-        object.__setattr__(new, name, getattr(move, name))
-    return new
-
-
 @dataclass(frozen=True, slots=True)
 class SpeciesData:
     """One species, preprocessed from pokedex.json + learnsets.json.
@@ -234,7 +220,7 @@ class PokemonDatabase:
             base_stats=species.base_stats,
             # Copies, so changing one Pokémon's moves (e.g. PP) never leaks
             # into the cached ones or into other Pokémon.
-            moves=[_copy_move(m) for m in moves],
+            moves=[m.__copy__() for m in moves],
         )
 
 

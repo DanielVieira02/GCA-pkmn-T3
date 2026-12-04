@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import copy
+import math
 import random
 from typing import Optional
 
@@ -21,7 +23,18 @@ class MonteCarloAgent(PlayerAgent):
     cost. The agent's ``rng`` drives those rolls too, so a seeded agent is
     reproducible. The extension points remain ``evaluate`` and
     ``_random_action``.
+
+    Strategies (how the rollout budget is spent):
+
+    * ``"uniform"`` (default): ``n_rollouts`` rollouts for every action.
+    * ``"halving"``: successive halving with the same total budget
+      (``n_rollouts`` x number of actions). Every action gets a few
+      rollouts, the worse half is dropped, and the rest get more, round
+      after round, so most rollouts go to the actions that are actually
+      in contention.
     """
+
+    STRATEGIES = ("uniform", "halving")
 
     def __init__(
         self,
@@ -29,14 +42,18 @@ class MonteCarloAgent(PlayerAgent):
         n_rollouts: int = 10,
         max_turns: int = 40,
         seed: Optional[int] = None,
+        strategy: str = "uniform",
     ) -> None:
         super().__init__(field_side)
         if n_rollouts < 1:
             raise ValueError("n_rollouts must be >= 1")
         if max_turns < 1:
             raise ValueError("max_turns must be >= 1")
+        if strategy not in self.STRATEGIES:
+            raise ValueError(f"strategy must be one of {self.STRATEGIES}, got {strategy!r}")
         self.n_rollouts = n_rollouts
         self.max_turns = max_turns
+        self.strategy = strategy
         self._rng = random.Random(seed)
 
     # ---- main entry ------------------------------------------------------
@@ -48,6 +65,8 @@ class MonteCarloAgent(PlayerAgent):
         if len(actions) == 1:
             # e.g. WAIT while the opponent replaces: nothing to evaluate.
             return actions[0]
+        if self.strategy == "halving":
+            return self._choose_by_halving(actions, opponent)
 
         best_action = actions[0]
         best_reward = float("-inf")
@@ -63,6 +82,31 @@ class MonteCarloAgent(PlayerAgent):
 
         return best_action
 
+    def _choose_by_halving(
+        self, actions: list[TrainerAction], opponent: FieldSide,
+    ) -> TrainerAction:
+        """Successive halving over ``actions`` with a total budget of
+        ``n_rollouts * len(actions)`` rollouts (same as ``"uniform"``)."""
+        budget = self.n_rollouts * len(actions)
+        rounds = max(1, math.ceil(math.log2(len(actions))))
+        totals = [0.0] * len(actions)
+        counts = [0] * len(actions)
+        alive = list(range(len(actions)))
+
+        for round_index in range(rounds):
+            per_action = max(1, (budget // rounds) // len(alive))
+            for i in alive:
+                for _ in range(per_action):
+                    totals[i] += self._rollout(actions[i], opponent)
+                counts[i] += per_action
+            if round_index < rounds - 1:
+                # Keep the better half (ties: earlier action first).
+                alive.sort(key=lambda i: -totals[i] / counts[i])
+                alive = sorted(alive[: math.ceil(len(alive) / 2)])
+
+        best = max(alive, key=lambda i: (totals[i] / counts[i], -i))
+        return actions[best]
+
     # ---- one rollout -----------------------------------------------------
 
     def _rollout(
@@ -70,17 +114,19 @@ class MonteCarloAgent(PlayerAgent):
         first_action: TrainerAction,
         opponent: FieldSide,
     ) -> float:
-        # No copies needed: resolve_turn_sampled never mutates its inputs and
-        # returns fresh sides, so the real battle state is never touched.
-        my_side = self.field_side
-        opp_side = opponent
+        # Copy the real state once; every simulated turn is then played in
+        # place on these copies, with float dice rolls (the probability of
+        # the path isn't needed here, so exact Fraction bookkeeping is off).
+        my_side = copy.deepcopy(self.field_side)
+        opp_side = copy.deepcopy(opponent)
 
         my_action: TrainerAction = first_action
         for _ in range(self.max_turns):
             opp_action = self._random_action(opp_side, my_side)
             # One random outcome, rolled event by event.
-            my_side, opp_side, _, _ = resolve_turn_sampled(
+            resolve_turn_sampled(
                 my_side, opp_side, my_action, opp_action, rng=self._rng,
+                in_place=True, exact=False,
             )
 
             # Faints are handled like in a real battle: the next simulated

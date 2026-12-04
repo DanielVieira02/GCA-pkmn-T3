@@ -60,6 +60,10 @@ class StageChange:
         return {"player": self.player, "pokemon": self.pokemon,
                 "stat": self.stat, "stages": self.stages}
 
+    @classmethod
+    def from_dict(cls, data: dict) -> StageChange:
+        return cls(data["player"], data["pokemon"], data["stat"], data["stages"])
+
     def __str__(self) -> str:
         if self.stages == 0:
             return f"{self.pokemon}'s {self.stat} won't go any further"
@@ -90,6 +94,14 @@ class SwitchEvent:
                 "from_pokemon": self.from_pokemon, "to_pokemon": self.to_pokemon,
                 "hp": self.hp, "max_hp": self.max_hp, "forced": self.forced,
                 "to_index": self.to_index}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> SwitchEvent:
+        return cls(
+            player=data["player"], from_pokemon=data["from_pokemon"],
+            to_pokemon=data["to_pokemon"], hp=data["hp"], max_hp=data["max_hp"],
+            forced=data.get("forced", False), to_index=data.get("to_index"),
+        )
 
     def __str__(self) -> str:
         if self.forced or self.from_pokemon is None:
@@ -148,6 +160,25 @@ class MoveEvent:
             "stage_changes": [c.to_dict() for c in self.stage_changes],
         }
 
+    @classmethod
+    def from_dict(cls, data: dict) -> MoveEvent:
+        effectiveness = data.get("effectiveness")
+        return cls(
+            player=data["player"], attacker=data["attacker"],
+            defender=data["defender"], move_index=data["move_index"],
+            move_name=data["move_name"], result=MoveResult(data["result"]),
+            damage=data.get("damage", 0),
+            defender_hp=data.get("defender_hp", 0),
+            defender_max_hp=data.get("defender_max_hp", 0),
+            recoil=data.get("recoil", 0),
+            attacker_hp=data.get("attacker_hp", 0),
+            attacker_max_hp=data.get("attacker_max_hp", 0),
+            # Saved as a float; type-chart products (0.25, 0.5, 2, ...) are
+            # exact binary fractions, so this restores them exactly.
+            effectiveness=None if effectiveness is None else Fraction(effectiveness),
+            stage_changes=tuple(StageChange.from_dict(c) for c in data.get("stage_changes", ())),
+        )
+
     def __str__(self) -> str:
         if self.result is MoveResult.SKIPPED:
             return f"{self.attacker} fainted before it could use {self.move_name}"
@@ -186,11 +217,25 @@ class FaintEvent:
     def to_dict(self) -> dict:
         return {"kind": self.kind, "player": self.player, "pokemon": self.pokemon}
 
+    @classmethod
+    def from_dict(cls, data: dict) -> FaintEvent:
+        return cls(data["player"], data["pokemon"])
+
     def __str__(self) -> str:
         return f"{self.pokemon} ({self.player}) fainted"
 
 
 TurnEvent = Union[SwitchEvent, MoveEvent, FaintEvent]
+
+
+def event_from_dict(data: dict) -> TurnEvent:
+    """An event from its ``to_dict`` form (dispatches on ``"kind"``)."""
+    kinds = {"switch": SwitchEvent, "move": MoveEvent, "faint": FaintEvent}
+    try:
+        event_class = kinds[data["kind"]]
+    except KeyError:
+        raise ValueError(f"unknown event kind: {data.get('kind')!r}") from None
+    return event_class.from_dict(data)
 
 
 # ---------------------------------------------------------------------------
@@ -290,6 +335,18 @@ class TurnLog:
             "events": [e.to_dict() for e in self.events],
             "probability": float(self.probability),
         }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> TurnLog:
+        """The inverse of ``to_dict`` (the probability comes back as the
+        closest small fraction to the saved float)."""
+        return cls(
+            turn=data["turn"],
+            p1_action=TrainerAction.from_dict(data["p1_action"]),
+            p2_action=TrainerAction.from_dict(data["p2_action"]),
+            events=[event_from_dict(e) for e in data["events"]],
+            probability=Fraction(data.get("probability", 1)).limit_denominator(10**9),
+        )
 
     def __str__(self) -> str:
         kind = " (replacement)" if self.is_replacement else ""

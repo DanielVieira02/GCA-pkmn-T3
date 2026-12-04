@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Optional
 
@@ -49,6 +49,13 @@ class StatChange:
         if not 1 <= self.chance <= 100:
             raise ValueError(f"chance must be 1-100, got {self.chance}")
 
+    # Immutable: copies can share the same object.
+    def __copy__(self) -> StatChange:
+        return self
+
+    def __deepcopy__(self, memo: dict) -> StatChange:
+        return self
+
 
 @dataclass(frozen=True, slots=True)
 class Move:
@@ -61,7 +68,9 @@ class Move:
     category     : Physical, Special, or Status.
     power        : Base power, or None for status moves.
     accuracy     : Percent accuracy, or None if the move never misses.
-    pp           : Base PP before PP Ups.
+    pp           : PP left. Starts at the move's base PP and goes down as
+                   the move is used in battle.
+    max_pp       : PP when fully restored. Defaults to the starting ``pp``.
     priority     : Bracket modifier, -7..+5.
     stat_changes : Stat-stage changes this move causes, on the user and/or
                    the target. Populated for both status and damaging
@@ -76,6 +85,7 @@ class Move:
     pp: int = 10
     priority: int = 0
     stat_changes: tuple[StatChange, ...] = ()
+    max_pp: Optional[int] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -91,8 +101,12 @@ class Move:
             raise ValueError(f"power must be 1-250 or None, got {self.power}")
         if self.accuracy is not None and not (1 <= self.accuracy <= 100):
             raise ValueError(f"accuracy must be 1-100 or None, got {self.accuracy}")
-        if not (1 <= self.pp <= 40):
-            raise ValueError(f"pp must be 1-40, got {self.pp}")
+        if self.max_pp is None:
+            object.__setattr__(self, "max_pp", self.pp)
+        if not (1 <= self.max_pp <= 40):
+            raise ValueError(f"max_pp must be 1-40, got {self.max_pp}")
+        if not (0 <= self.pp <= self.max_pp):
+            raise ValueError(f"pp must be 0-{self.max_pp}, got {self.pp}")
         if not (-7 <= self.priority <= 5):
             raise ValueError(f"priority must be -7..5, got {self.priority}")
 
@@ -117,6 +131,38 @@ class Move:
     def is_status(self) -> bool:
         return self.category is MoveCategory.STATUS
 
+    # ---- copying ---------------------------------------------------------
+    # The battle engine spends PP by setting ``pp`` on a *copy* of the move
+    # (object.__setattr__), so a copy must be a new object. Every field is
+    # immutable (str, enums, ints, tuple of frozen StatChange), so a
+    # field-by-field shallow copy is a full deep copy, ~20x cheaper than the
+    # generic deepcopy of a frozen dataclass.
+
+    def __copy__(self) -> Move:
+        new = object.__new__(Move)
+        set_ = object.__setattr__
+        set_(new, "name", self.name)
+        set_(new, "type", self.type)
+        set_(new, "category", self.category)
+        set_(new, "power", self.power)
+        set_(new, "accuracy", self.accuracy)
+        set_(new, "pp", self.pp)
+        set_(new, "priority", self.priority)
+        set_(new, "stat_changes", self.stat_changes)
+        set_(new, "max_pp", self.max_pp)
+        return new
+
+    def __deepcopy__(self, memo: dict) -> Move:
+        new = self.__copy__()
+        memo[id(self)] = new
+        return new
+
+    def restored(self) -> Move:
+        """A copy of this move with its PP back to ``max_pp``."""
+        if self.pp == self.max_pp:
+            return self
+        return replace(self, pp=self.max_pp)
+
     def to_dict(self) -> dict:
         return {
             "name": self.name,
@@ -125,6 +171,7 @@ class Move:
             "power": self.power,
             "accuracy": self.accuracy,
             "pp": self.pp,
+            "max_pp": self.max_pp,
             "priority": self.priority,
             "stat_changes": [
                 {"stat": c.stat, "stages": c.stages,
@@ -140,3 +187,11 @@ class Move:
             f"{self.name} [{self.type.value} / {self.category.value}] "
             f"Pow {pwr} · Acc {acc} · PP {self.pp}"
         )
+
+
+# __copy__ lists Move's fields explicitly (faster than looping over them):
+# fail loudly if a field is added without updating it.
+assert Move.__slots__ == (
+    "name", "type", "category", "power", "accuracy", "pp", "priority",
+    "stat_changes", "max_pp",
+), "update Move.__copy__ for the new field"

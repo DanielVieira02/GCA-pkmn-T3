@@ -86,6 +86,17 @@ class StatStages:
         for s in STAGE_NAMES:
             setattr(self, s, 0)
 
+    def __deepcopy__(self, memo: dict) -> StatStages:
+        new = object.__new__(StatStages)
+        new.attack = self.attack
+        new.defense = self.defense
+        new.sp_attack = self.sp_attack
+        new.sp_defense = self.sp_defense
+        new.speed = self.speed
+        new.accuracy = self.accuracy
+        new.evasion = self.evasion
+        return new
+
     def as_dict(self) -> dict[str, int]:
         return {s: getattr(self, s) for s in STAGE_NAMES}
 
@@ -109,6 +120,23 @@ class FieldSide:
     stat_stages: StatStages = field(default_factory=StatStages)
     reflect: int = 0
     light_screen: int = 0
+
+    def __deepcopy__(self, memo: dict) -> FieldSide:
+        """Independent copy of the side (Pokémon, stages, screens), built
+        directly instead of through the generic deepcopy: the battle engine
+        copies sides on every simulated turn, so this is its hottest path."""
+        new = object.__new__(FieldSide)
+        memo[id(self)] = new
+        new.pokemon = [p.__deepcopy__(memo) for p in self.pokemon]
+        new.active_index = self.active_index
+        new.stat_stages = self.stat_stages.__deepcopy__(memo)
+        new.reflect = self.reflect
+        new.light_screen = self.light_screen
+        return new
+
+    def clone(self) -> FieldSide:
+        """Same as ``copy.deepcopy(side)``."""
+        return self.__deepcopy__({})
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.pokemon) <= 6:
@@ -229,3 +257,19 @@ class FieldSide:
             f"{len(self.pokemon)} Pokémon · active: {a.name} "
             f"({a.current_hp}/{a.max_hp} HP){screens_str}"
         )
+
+    def reset_to_battle_start(self) -> None:
+        """Put this side back as it was before the battle, in place.
+
+        Every Pokémon is fully healed (HP, status and PP, see
+        ``Pokemon.restore``) and every field condition is cleared: stat
+        stages, Reflect and Light Screen. The first team member is sent
+        out again (``active_index = 0``), also undoing a pending
+        replacement after a faint (``active_index = -1``).
+        """
+        for pokemon in self.pokemon:
+            pokemon.restore()
+        self.active_index = 0
+        self.stat_stages.reset()
+        self.reflect = 0
+        self.light_screen = 0

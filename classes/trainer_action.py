@@ -86,6 +86,18 @@ class TrainerAction:
     def to_dict(self) -> dict:
         return {"type": self.type.value, "index": self.index}
 
+    @classmethod
+    def from_dict(cls, data: dict) -> TrainerAction:
+        """The inverse of ``to_dict``."""
+        return cls(ActionType(data["type"]), data.get("index"))
+
+    # Immutable: copies can share the same object.
+    def __copy__(self) -> TrainerAction:
+        return self
+
+    def __deepcopy__(self, memo: dict) -> TrainerAction:
+        return self
+
     def __str__(self) -> str:
         if self.type is ActionType.WAIT:
             return "Wait"
